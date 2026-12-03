@@ -1,0 +1,52 @@
+Subject: eqos: attach only the PHY referenced by phy-handle
+
+Realtek PHYs (RTL8211F on NAPI2) also answer on the broadcast MDIO
+address 0, so probing every address attached the same PHY twice, as
+rgephy0 and rgephy1, both driving one chip. Take the address from the
+phy-handle node in the DT, as Linux does; fall back to probing all
+addresses without it.
+---
+--- a/sys/dev/eqos/if_eqos.c
++++ b/sys/dev/eqos/if_eqos.c
+@@ -1172,7 +1172,7 @@
+ 	uint32_t ver;
+ 	uint8_t eaddr[ETHER_ADDR_LEN];
+ 	u_int userver, snpsver;
+-	int error;
++	int error, phyloc;
+ 	int n;
+ 
+ 	/* default values */
+@@ -1259,9 +1259,31 @@
+ 	if_setcapabilities(ifp, IFCAP_VLAN_MTU /*| IFCAP_HWCSUM*/);
+ 	if_setcapenable(ifp, if_getcapabilities(ifp));
+ 
++	/*
++	 * Attach only the PHY the device tree points to.  Realtek PHYs also
++	 * answer on the broadcast address 0, so probing every address attaches
++	 * the same chip twice.
++	 */
++	phyloc = MII_PHY_ANY;
++#ifdef FDT
++	{
++		phandle_t node, phy;
++		pcell_t reg;
++
++		node = ofw_bus_get_node(dev);
++		if (node > 0 && OF_getencprop(node, "phy-handle", &phy,
++		    sizeof(phy)) > 0) {
++			phy = OF_node_from_xref(phy);
++			if (OF_getencprop(phy, "reg", &reg, sizeof(reg)) > 0 &&
++			    reg < MII_NPHY)
++				phyloc = reg;
++		}
++	}
++#endif
++
+ 	/* Attach MII driver */
+ 	if ((error = mii_attach(sc->dev, &sc->miibus, ifp, eqos_media_change,
+-	    eqos_media_status, BMSR_DEFCAPMASK, MII_PHY_ANY,
++	    eqos_media_status, BMSR_DEFCAPMASK, phyloc,
+ 	    MII_OFFSET_ANY, 0))) {
+ 		device_printf(sc->dev, "PHY attach failed\n");
+ 		return (ENXIO);

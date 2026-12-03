@@ -1,0 +1,127 @@
+Subject: eqos: add a PHY loopback test mode (dev.eqos.N.phy_loopback)
+
+Setting the sysctl to 1 puts the PHY in loopback at 1000 Mb/s full
+duplex, forces the MAC link up and pauses the PHY tick, so frames sent
+on the interface come back as received frames. This tests the
+MAC <-> RGMII <-> PHY path (including the RGMII delays) without a cable.
+Writing 0 restores the configured media. Compare the counters from
+netstat -I before and after sending traffic.
+---
+--- a/sys/dev/eqos/if_eqos.c
++++ b/sys/dev/eqos/if_eqos.c
+@@ -46,6 +46,7 @@
+ #include <sys/callout.h>
+ #include <sys/socket.h>
+ #include <sys/sockio.h>
++#include <sys/sysctl.h>
+ #include <sys/mbuf.h>
+ #include <sys/systm.h>
+ #include <machine/bus.h>
+@@ -180,13 +181,24 @@
+ 
+ 	EQOS_ASSERT_LOCKED(sc);
+ 
++	reg = RD4(sc, GMAC_MAC_CONFIGURATION);
++
++	if (sc->phy_loopback) {
++		/* PHY loopback test: 1000 Mb/s full duplex, link forced up. */
++		sc->link_up = true;
++		reg &= ~(GMAC_MAC_CONFIGURATION_PS | GMAC_MAC_CONFIGURATION_FES);
++		reg |= GMAC_MAC_CONFIGURATION_DM;
++		WR4(sc, GMAC_MAC_CONFIGURATION, reg);
++		IF_EQOS_SET_SPEED(dev, IFM_1000_T);
++		WR4(sc, GMAC_MAC_1US_TIC_COUNTER, (sc->csr_clock / 1000000) - 1);
++		return;
++	}
++
+ 	if (mii->mii_media_status & IFM_ACTIVE)
+ 		sc->link_up = true;
+ 	else
+ 		sc->link_up = false;
+ 
+-	reg = RD4(sc, GMAC_MAC_CONFIGURATION);
+-
+ 	switch (IFM_SUBTYPE(mii->mii_media_active)) {
+ 	case IFM_10_T:
+ 		reg |= GMAC_MAC_CONFIGURATION_PS;
+@@ -830,7 +842,9 @@
+ 		}
+ 
+ 	link_status = sc->link_up;
+-	mii_tick(mii);
++	/* The PHY driver would restart autonegotiation and drop loopback. */
++	if (!sc->phy_loopback)
++		mii_tick(mii);
+ 	if (sc->link_up && !link_status)
+ 		eqos_start_locked(sc->ifp);
+ 
+@@ -1164,6 +1178,41 @@
+ 	return (0);
+ }
+ 
++/*
++ * dev.eqos.N.phy_loopback: put the PHY in loopback (1000 Mb/s full duplex) to
++ * test the MAC <-> RGMII <-> PHY path without a cable.  Frames sent on the
++ * interface come back as received frames; compare the packet and error
++ * counters (netstat -I).  Writing 0 restores the configured media.
++ */
++static int
++eqos_sysctl_phy_loopback(SYSCTL_HANDLER_ARGS)
++{
++	struct eqos_softc *sc = arg1;
++	struct mii_data *mii;
++	int error, val;
++
++	val = sc->phy_loopback;
++	error = sysctl_handle_int(oidp, &val, 0, req);
++	if (error != 0 || req->newptr == NULL)
++		return (error);
++
++	mii = device_get_softc(sc->miibus);
++	EQOS_LOCK(sc);
++	if (val != 0 && !sc->phy_loopback) {
++		sc->phy_loopback = true;
++		eqos_miibus_writereg(sc->dev, sc->phy_addr, MII_BMCR,
++		    BMCR_LOOP | BMCR_S1000 | BMCR_FDX);
++		eqos_miibus_statchg(sc->dev);
++		eqos_start_locked(sc->ifp);
++	} else if (val == 0 && sc->phy_loopback) {
++		sc->phy_loopback = false;
++		sc->link_up = false;
++		mii_mediachg(mii);
++	}
++	EQOS_UNLOCK(sc);
++	return (0);
++}
++
+ static int
+ eqos_attach(device_t dev)
+ {
+@@ -1288,6 +1337,16 @@
+ 		device_printf(sc->dev, "PHY attach failed\n");
+ 		return (ENXIO);
+ 	}
++	{
++		struct mii_data *mii = device_get_softc(sc->miibus);
++		struct mii_softc *miisc = LIST_FIRST(&mii->mii_phys);
++
++		sc->phy_addr = miisc != NULL ? miisc->mii_phy : 0;
++	}
++	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
++	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
++	    "phy_loopback", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0,
++	    eqos_sysctl_phy_loopback, "I", "PHY loopback test mode");
+ 
+ 	/* Attach ethernet interface */
+ 	ether_ifattach(ifp, eaddr);
+--- a/sys/dev/eqos/if_eqos_var.h
++++ b/sys/dev/eqos/if_eqos_var.h
+@@ -83,6 +83,8 @@
+ 	uint32_t		csr_clock_range;
+ 	uint32_t		hw_feature[4];
+ 	bool			link_up;
++	bool			phy_loopback;	/* test mode, see sysctl */
++	int			phy_addr;
+ 	int			tx_watchdog;
+ 
+ 	bool			thresh_dma_mode;

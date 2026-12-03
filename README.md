@@ -13,8 +13,8 @@ and a ready image in [Releases](../../releases).
 | Boot via U-Boot 2026.04 (EFI) from SD and eMMC | works |
 | eMMC (HS200, 200 MHz, 8-bit) | works with patches 0001–0003. Tested: full read, write/verify of 4 GB, system installed and booting from it |
 | SD card | works (50 MHz) |
-| end0 / `eqos1` Gigabit Ethernet | works, 0 % loss. MAC from the SoC OTP via U-Boot (patch 0004) |
-| end1 / `eqos0` | detected, not tested (no cable) |
+| end0 / `eqos1` Gigabit Ethernet | works, 0 % loss; PHY loopback test passes. MAC from the SoC OTP via U-Boot (patch 0004) |
+| end1 / `eqos0` | PHY loopback test passes (12004/12004 frames, 0 errors); not tested with a cable yet |
 | USB | partly: one device fails to enumerate (`set address failed`) |
 | RTC | not working (`efirtc0: cannot read EFI realtime clock`); time comes from NTP |
 | RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
@@ -69,9 +69,9 @@ official MANIFEST. It applies `patches/*.patch` and builds `GENERIC` for arm64.
 - On Linux it uses `tools/build/make.py`; set `CROSS_BINDIR` to an LLVM install
   (tested with LLVM 21 on Ubuntu, aarch64 host).
 
-The build is reproducible. The kernel in release `v15.1-napi2-1` has sha256
-`0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491`,
-and this script gives the same hash.
+The build is reproducible: the same patches give the same kernel, byte for byte.
+Release `v15.1-napi2-1` was built from patches 0001–0004 (commit `8a0d636`), and its
+kernel has sha256 `0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491`.
 
 Modules are not rebuilt: the image takes them from the official `kernel.txz`.
 They come from the same source, so they match the patched kernel.
@@ -106,6 +106,28 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0002-rk3568-cru-cclk_emmc-round-parent` | use it for `cclk_emmc_sel`, so 375 kHz can be set | same as main 6925f2caed |
 | `0003-sdhci-rk3568-emmc-dll-and-hs200` | eMMC clock (as main 40363144e8). DLL setup as Linux `dwcmshc_rk3568_set_clock()`: bypass below 52 MHz; above it, a correct start/reset sequence (the old code had the bits swapped). UHS timing, tuning and VCCQ methods, so HS200 is used | DLL and timing parts: not upstream |
 | `0004-eqos-mac-address-from-dt` | `eqos` takes `mac-address` / `local-mac-address` from the DT before the registers or a random address | not upstream |
+| `0005-eqos-attach-dt-phy-only` | attach only the PHY from `phy-handle`. The RTL8211F also answers on the broadcast address 0, so before this one chip was attached twice | not upstream |
+| `0006-eqos-phy-loopback-sysctl` | `dev.eqos.N.phy_loopback` test mode, see below | not upstream |
+
+## Testing Ethernet without a cable
+
+Patch 0006 adds a PHY loopback mode. Frames go MAC → RGMII → PHY and back without
+leaving the board. This checks the MAC, the RGMII lines and delays, and the PHY.
+It does not check the connector or the magnetics.
+
+```sh
+I=eqos0; M=$(ifconfig $I ether | awk '/ether/{print $2}')
+ifconfig $I inet 10.99.0.1/24 alias
+sysctl dev.eqos.0.phy_loopback=1          # media shows "hw-loopback"
+arp -s 10.99.0.2 $M                       # send to our own MAC, so looped frames are accepted
+netstat -I $I -n -b                       # note Ipkts/Opkts
+ping -q -c 5000 -i 0.002 -s 1472 10.99.0.2
+netstat -I $I -n -b                       # Ipkts and Opkts grow by the same amount, Ierrs 0
+sysctl dev.eqos.0.phy_loopback=0; arp -d 10.99.0.2; ifconfig $I inet 10.99.0.1 -alias
+```
+
+Do not run it on the interface you are logged in through: it is cut off from the
+network while the test runs.
 
 ## Device tree
 
