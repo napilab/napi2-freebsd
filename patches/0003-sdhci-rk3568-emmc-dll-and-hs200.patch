@@ -1,0 +1,227 @@
+Subject: sdhci: rockchip: rk3568: make the eMMC work, enable HS200
+
+- Set the core clock with CLK_SET_ROUND_DOWN (as upstream 40363144e8).
+- Disable the command conflict check, as Linux does.
+- <= 52 MHz: DLL in bypass, RX clock from the original gate, as Linux
+  dwcmshc_rk3568_set_clock(). Without it EXT_CSD reads fail with Bad CRC.
+- > 52 MHz: DLL sequence as Linux. In DLL_CTRL bit 0 is start and bit 1
+  is soft reset; the old code had them swapped, so the DLL never locked.
+  TXCLK uses NO_INV and tap 0x10, STRBIN tap 0x4, ATCTRL in vendor area.
+- Keep the card clock off while the DLL is programmed.
+- Add set_uhs_timing (mode selected by timing, as Linux
+  dwcmshc_set_uhs_signaling), tune/retune and switch_vccq methods, so the
+  stack can use HS200 with tuning.
+
+Tested on NAPI2 (RK3568, 32 GB eMMC BJTD4R): HS200 200 MHz 8-bit, full
+read of the device, write/verify of 4 GB, FreeBSD installed and booting
+from the eMMC.
+---
+--- a/sys/dev/sdhci/sdhci_fdt_rockchip.c
++++ b/sys/dev/sdhci/sdhci_fdt_rockchip.c
+@@ -98,6 +98,13 @@
+ #define	DLL_STRBIN_TAPNUM_FROM_SW		0x01000000
+ 
+ #define	RK3568_EMMC_DLL_STATUS0			0x0840
++#define	RK3568_EMMC_P_VENDOR_AREA1		0x00e8
++#define	RK3568_EMMC_HOST_CTRL3			0x0008
++#define	RK3568_EMMC_DLL_CMDOUT			0x0810
++#define	 DLL_CTRL_BYPASS			0x01000000
++#define	 DLL_RXCLK_ORI_GATE			0x80000000
++#define	 DLL_STRBIN_DELAY_NUM_SEL		0x04000000
++#define	 DLL_STRBIN_DELAY_NUM_OFFSET		16
+ #define	 DLL_STATUS0_DLL_LOCK			0x00000100
+ #define	 DLL_STATUS0_DLL_TIMEOUT		0x00000200
+ 
+@@ -171,28 +178,82 @@
+ 			clock = 375000;
+ 
+ 		if (clock) {
+-			clk_set_freq(sc->clk_core, clock, 0);
++			/* Linux: keep the clock off while the DLL is set up. */
++			bus_write_2(sc->mem_res[slot->num],
++			    SDHCI_CLOCK_CONTROL, 0);
++			/*
++			 * The divider of the controller is not functional, the
++			 * card clock is the rate of the core clock.
++			 */
++			i = clk_set_freq(sc->clk_core, clock,
++			    CLK_SET_ROUND_DOWN);
++			if (i != 0 && bootverbose)
++				device_printf(dev,
++				    "cannot set the core clock to %d Hz: %d\n",
++				    clock, i);
++
++			/* Disable cmd conflict check, as Linux does. */
++			{
++				uint32_t va1, ctrl3;
++
++				va1 = bus_read_4(sc->mem_res[slot->num],
++				    RK3568_EMMC_P_VENDOR_AREA1) & 0xfff;
++				if (va1 != 0) {
++					ctrl3 = bus_read_4(sc->mem_res[slot->num],
++					    va1 + RK3568_EMMC_HOST_CTRL3);
++					bus_write_4(sc->mem_res[slot->num],
++					    va1 + RK3568_EMMC_HOST_CTRL3,
++					    ctrl3 & ~1u);
++				}
++			}
+ 
+ 			if (clock <= 52000000) {
++				/*
++				 * Same as Linux dwcmshc_rk3568_set_clock(): DLL in
++				 * bypass, the RX clock must not be inverted in the
++				 * identification and legacy/HS modes.
++				 */
+ 				bus_write_4(sc->mem_res[slot->num],
+-				    RK3568_EMMC_DLL_CTRL, 0x0);
++				    RK3568_EMMC_DLL_CTRL,
++				    DLL_CTRL_BYPASS | DLL_CTRL_SRST);
+ 				bus_write_4(sc->mem_res[slot->num],
+-				    RK3568_EMMC_DLL_RXCLK, DLL_RXCLK_NO_INV);
++				    RK3568_EMMC_DLL_RXCLK, DLL_RXCLK_ORI_GATE);
+ 				bus_write_4(sc->mem_res[slot->num],
+ 				    RK3568_EMMC_DLL_TXCLK, 0x0);
+ 				bus_write_4(sc->mem_res[slot->num],
+-				    RK3568_EMMC_DLL_STRBIN, 0x0);
++				    RK3568_EMMC_DLL_CMDOUT, 0x0);
++				bus_write_4(sc->mem_res[slot->num],
++				    RK3568_EMMC_DLL_STRBIN, DLL_STRBIN_DELAY_ENABLE |
++				    DLL_STRBIN_DELAY_NUM_SEL |
++				    (0x16 << DLL_STRBIN_DELAY_NUM_OFFSET));
++				/*
++				 * The firmware may leave the tuned sampling clock
++				 * selected (HS200); it is wrong below 52 MHz.
++				 */
++				bus_write_2(sc->mem_res[slot->num],
++				    SDHCI_HOST_CONTROL2,
++				    bus_read_2(sc->mem_res[slot->num],
++				    SDHCI_HOST_CONTROL2) &
++				    ~(SDHCI_CTRL2_SAMPLING_CLOCK |
++				    SDHCI_CTRL2_EXEC_TUNING));
+ 				return (clock);
+ 			}
+ 
++			/*
++			 * Same sequence as Linux dwcmshc_rk3568_set_clock().
++			 * In the DLL_CTRL register bit 0 is "start" and bit 1
++			 * is the soft reset.
++			 */
+ 			bus_write_4(sc->mem_res[slot->num],
+-			    RK3568_EMMC_DLL_CTRL, DLL_CTRL_START);
+-			DELAY(1000);
++			    RK3568_EMMC_DLL_CTRL, 0x2);
++			DELAY(1);
+ 			bus_write_4(sc->mem_res[slot->num],
+ 			    RK3568_EMMC_DLL_CTRL, 0);
+ 			bus_write_4(sc->mem_res[slot->num],
+-			    RK3568_EMMC_DLL_CTRL, DLL_CTRL_START_POINT_DEFAULT |
+-			    DLL_CTRL_INCREMENT_DEFAULT | DLL_CTRL_START);
++			    RK3568_EMMC_DLL_RXCLK,
++			    DLL_RXCLK_DELAY_ENABLE | DLL_RXCLK_NO_INV);
++			bus_write_4(sc->mem_res[slot->num],
++			    RK3568_EMMC_DLL_CTRL, (0x5 << 16) | (0x2 << 8) | 0x1);
+ 			for (i = 0; i < 500; i++) {
+ 				val = bus_read_4(sc->mem_res[slot->num],
+ 				    RK3568_EMMC_DLL_STATUS0);
+@@ -201,23 +262,82 @@
+ 					break;
+ 				DELAY(1000);
+ 			}
+-			bus_write_4(sc->mem_res[slot->num], RK3568_EMMC_ATCTRL,
+-			    (0x1 << 16 | 0x2 << 17 | 0x3 << 19));
+-			bus_write_4(sc->mem_res[slot->num],
+-			    RK3568_EMMC_DLL_RXCLK,
+-			    DLL_RXCLK_DELAY_ENABLE | DLL_RXCLK_NO_INV);
++			if (i == 500)
++				device_printf(dev, "DLL lock timeout, status %#x\n",
++				    val);
++			else if (bootverbose)
++				device_printf(dev, "DLL locked at %d Hz, status %#x\n",
++				    clock, val);
++			{
++				uint32_t va1;
++
++				va1 = bus_read_4(sc->mem_res[slot->num],
++				    RK3568_EMMC_P_VENDOR_AREA1) & 0xfff;
++				bus_write_4(sc->mem_res[slot->num], va1 + 0x40,
++				    (0x1 << 16 | 0x3 << 17 | 0x3 << 19));
++			}
+ 			bus_write_4(sc->mem_res[slot->num],
+ 			    RK3568_EMMC_DLL_TXCLK, DLL_TXCLK_DELAY_ENABLE |
+-			    DLL_TXCLK_TAPNUM_DEFAULT|DLL_TXCLK_TAPNUM_FROM_SW);
++			    DLL_TXCLK_TAPNUM_FROM_SW | DLL_RXCLK_NO_INV | 0x10);
+ 			bus_write_4(sc->mem_res[slot->num],
+ 			    RK3568_EMMC_DLL_STRBIN, DLL_STRBIN_DELAY_ENABLE |
+-			    DLL_STRBIN_TAPNUM_DEFAULT |
+-			    DLL_STRBIN_TAPNUM_FROM_SW);
++			    DLL_STRBIN_TAPNUM_FROM_SW | 0x4);
+ 		}
+ 	}
+ 	return (sdhci_fdt_set_clock(dev, slot, clock));
+ }
+ 
++/*
++ * Same mode selection as Linux dwcmshc_set_uhs_signaling(): by timing, not by
++ * clock as sdhci_generic_set_uhs_timing() does.
++ */
++static void
++sdhci_fdt_rockchip_set_uhs_timing(device_t dev, struct sdhci_slot *slot)
++{
++	struct sdhci_fdt_softc *sc = device_get_softc(dev);
++	const struct mmc_ios *ios = &slot->host.ios;
++	uint32_t clock;
++	uint16_t clk, ctrl2;
++
++	if (ofw_bus_search_compatible(dev, compat_data)->ocd_data !=
++	    SDHCI_FDT_RK3568) {
++		sdhci_generic_set_uhs_timing(dev, slot);
++		return;
++	}
++
++	clock = slot->clock;
++	/* Turn the card clock off around the change, as Linux does. */
++	clk = bus_read_2(sc->mem_res[slot->num], SDHCI_CLOCK_CONTROL);
++	bus_write_2(sc->mem_res[slot->num], SDHCI_CLOCK_CONTROL,
++	    clk & ~SDHCI_CLOCK_CARD_EN);
++	ctrl2 = bus_read_2(sc->mem_res[slot->num], SDHCI_HOST_CONTROL2);
++	ctrl2 &= ~SDHCI_CTRL2_UHS_MASK;
++	switch (ios->timing) {
++	case bus_timing_mmc_hs200:
++	case bus_timing_uhs_sdr104:
++		ctrl2 |= SDHCI_CTRL2_UHS_SDR104;
++		break;
++	case bus_timing_hs:
++	case bus_timing_uhs_sdr25:
++		ctrl2 |= SDHCI_CTRL2_UHS_SDR25;
++		break;
++	case bus_timing_uhs_sdr50:
++		ctrl2 |= SDHCI_CTRL2_UHS_SDR50;
++		break;
++	case bus_timing_uhs_ddr50:
++	case bus_timing_mmc_ddr52:
++		ctrl2 |= SDHCI_CTRL2_UHS_DDR50;
++		break;
++	default:
++		break;
++	}
++	bus_write_2(sc->mem_res[slot->num], SDHCI_HOST_CONTROL2, ctrl2);
++	if (bootverbose)
++		device_printf(dev, "timing %d clock %u ctrl2 %#x\n",
++		    ios->timing, clock, ctrl2);
++	bus_write_2(sc->mem_res[slot->num], SDHCI_CLOCK_CONTROL, clk);
++}
++
+ static int
+ sdhci_fdt_rockchip_attach(device_t dev)
+ {
+@@ -270,6 +390,10 @@
+ 
+ 	/* SDHCI methods */
+ 	DEVMETHOD(sdhci_set_clock,	sdhci_fdt_rockchip_set_clock),
++	DEVMETHOD(sdhci_set_uhs_timing,	sdhci_fdt_rockchip_set_uhs_timing),
++	DEVMETHOD(mmcbr_tune,		sdhci_generic_tune),
++	DEVMETHOD(mmcbr_retune,		sdhci_generic_retune),
++	DEVMETHOD(mmcbr_switch_vccq,	sdhci_generic_switch_vccq),
+ 
+ 	DEVMETHOD_END
+ };

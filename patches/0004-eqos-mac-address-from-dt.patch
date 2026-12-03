@@ -1,0 +1,36 @@
+Subject: eqos: take the MAC address from the device tree
+
+Firmware such as U-Boot on Rockchip derives the MAC address from the SoC
+serial number and passes it in local-mac-address without programming the
+MAC registers, so eqos generated a random address on every boot.
+Prefer mac-address / local-mac-address from the DT, as Linux does, then
+the registers, then a random address.
+---
+--- a/sys/dev/eqos/if_eqos.c
++++ b/sys/dev/eqos/if_eqos.c
+@@ -950,6 +950,25 @@
+ eqos_get_eaddr(struct eqos_softc *sc, uint8_t *eaddr)
+ {
+ 	uint32_t maclo, machi;
++#ifdef FDT
++	static const uint8_t zero[ETHER_ADDR_LEN];
++	phandle_t node;
++
++	/*
++	 * Prefer the address from the device tree, as Linux does: firmware
++	 * (e.g. U-Boot deriving it from the SoC serial number) usually puts it
++	 * there without programming the MAC address registers.
++	 */
++	node = ofw_bus_get_node(sc->dev);
++	if (node > 0 &&
++	    (OF_getprop(node, "mac-address", eaddr, ETHER_ADDR_LEN) ==
++	    ETHER_ADDR_LEN ||
++	    OF_getprop(node, "local-mac-address", eaddr, ETHER_ADDR_LEN) ==
++	    ETHER_ADDR_LEN) &&
++	    !ETHER_IS_MULTICAST(eaddr) &&
++	    memcmp(eaddr, zero, ETHER_ADDR_LEN) != 0)
++		return;
++#endif
+ 
+ 	maclo = htobe32(RD4(sc, GMAC_MAC_ADDRESS0_LOW));
+ 	machi = htobe16(RD4(sc, GMAC_MAC_ADDRESS0_HIGH) & 0xFFFF);

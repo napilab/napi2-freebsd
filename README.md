@@ -1,0 +1,135 @@
+# FreeBSD for NAPI2 (Rockchip RK3568)
+
+FreeBSD 15.1-RELEASE (arm64) on the [NAPI2](https://github.com/napilab/build) board:
+kernel patches, device tree, scripts to build the kernel and a bootable image,
+and a ready image in [Releases](../../releases).
+
+Русская версия: [README.ru.md](README.ru.md).
+
+## Status
+
+| Part | State |
+|---|---|
+| Boot via U-Boot 2026.04 (EFI) from SD and eMMC | works |
+| eMMC (HS200, 200 MHz, 8-bit) | works with patches 0001–0003. Tested: full read, write/verify of 4 GB, system installed and booting from it |
+| SD card | works (50 MHz) |
+| end0 / `eqos1` Gigabit Ethernet | works, 0 % loss. MAC from the SoC OTP via U-Boot (patch 0004) |
+| end1 / `eqos0` | detected, not tested (no cable) |
+| USB | partly: one device fails to enumerate (`set address failed`) |
+| RTC | not working (`efirtc0: cannot read EFI realtime clock`); time comes from NTP |
+| RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
+
+Stock FreeBSD 15.1 does not see the eMMC at all. In `main` (the future 16.0) the
+clock part is fixed, but the DLL setup is still broken. See [Patches](#patches).
+
+## Quick start (SD card)
+
+```sh
+xz -dc napi2-freebsd-15.1.img.xz | sudo dd of=/dev/sdX bs=1M conv=fsync status=progress
+```
+
+Put the card in the board and power it on. U-Boot scans the SD card first and
+starts FreeBSD from its EFI partition. On the first boot the root file system is
+grown to fill the card.
+
+- Console: serial2, 1500000 8N1.
+- Network: DHCP on all interfaces; `sshd` is on.
+- Accounts (same as the official FreeBSD arm images): `root` / `root`, `freebsd` / `freebsd`.
+  **Change both passwords.** `root` cannot log in over ssh.
+
+The image also contains U-Boot in its first 16 MB, so an SD card on its own should
+boot a board with an empty eMMC. This has not been tested: the test board had U-Boot on the eMMC.
+
+## Install to eMMC
+
+Boot from the SD card, then:
+
+```sh
+napi2-install-emmc        # asks for confirmation; -y to skip
+```
+
+The script finds the eMMC (the disk behind `sdhci_rockchip`). It keeps U-Boot in
+the first 16 MB and checks that area before and after. Then it creates a GPT with
+`emmcefi` (FAT32) and `emmcroot` (UFS) and copies the running system with
+`dump | restore`. **Everything else on the eMMC is erased** (for example Armbian).
+
+After that, remove the SD card, or rename `EFI/BOOT/BOOTAA64.EFI` on it, and
+reboot. U-Boot then falls through to the eMMC.
+
+## Build the kernel
+
+```sh
+scripts/build-kernel.sh [workdir]
+```
+
+The script downloads `src.txz` for 15.1-RELEASE and checks its sha256 against the
+official MANIFEST. It applies `patches/*.patch` and builds `GENERIC` for arm64.
+
+- On FreeBSD it uses the normal `make`.
+- On Linux it uses `tools/build/make.py`; set `CROSS_BINDIR` to an LLVM install
+  (tested with LLVM 21 on Ubuntu, aarch64 host).
+
+The build is reproducible. The kernel in release `v15.1-napi2-1` has sha256
+`0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491`,
+and this script gives the same hash.
+
+Modules are not rebuilt: the image takes them from the official `kernel.txz`.
+They come from the same source, so they match the patched kernel.
+
+## Build the image
+
+On FreeBSD (any architecture), as root:
+
+```sh
+scripts/make-image.sh -k work/kernel -d dtb/rk3568-napi2.dtb \
+    [-u u-boot-napi2-rk3568.bin] -o napi2-freebsd-15.1.img
+```
+
+The script downloads the official `base.txz` and `kernel.txz` and checks them
+against MANIFEST. It puts in the patched kernel (the stock one goes to
+`/boot/kernel.old`), the config, the default accounts and `napi2-install-emmc`.
+Then it builds the image with `makefs` and `mkimg`:
+
+```
+0 – 16 MB    GPT + U-Boot (optional, -u)
+16 MB        ESP, FAT32, 128 MB: EFI/BOOT/BOOTAA64.EFI, dtb/rockchip/rk3568-napi2.dtb
+then         UFS "rootfs" (grown on first boot)
+```
+
+## Patches
+
+Against the 15.1-RELEASE sources, applied in order:
+
+| Patch | What | Upstream |
+|---|---|---|
+| `0001-upstream-9c85482ca5-rk_clk_mux-round-parent` | `RK_CLK_MUX_ROUND_PARENT` mux flag | FreeBSD main 9c85482ca5 (Emmanuel Vadot) |
+| `0002-rk3568-cru-cclk_emmc-round-parent` | use it for `cclk_emmc_sel`, so 375 kHz can be set | same as main 6925f2caed |
+| `0003-sdhci-rk3568-emmc-dll-and-hs200` | eMMC clock (as main 40363144e8). DLL setup as Linux `dwcmshc_rk3568_set_clock()`: bypass below 52 MHz; above it, a correct start/reset sequence (the old code had the bits swapped). UHS timing, tuning and VCCQ methods, so HS200 is used | DLL and timing parts: not upstream |
+| `0004-eqos-mac-address-from-dt` | `eqos` takes `mac-address` / `local-mac-address` from the DT before the registers or a random address | not upstream |
+
+## Device tree
+
+`dtb/rk3568-napi2.dtb` (decompiled: `dtb/rk3568-napi2.dts`) is built from:
+1. The Armbian NAPI2 device tree, `patch/kernel/archive/rockchip64-6.18/dt/rk3568-napi2.dts` in [napilab/build](https://github.com/napilab/build).
+2. The board overlays `otg-vbus`, `phy-leds`, `rgmii-delays` and `rs485-de`, merged with `fdtoverlay`.
+3. `disable-wp` added on the eMMC node (`mmc@fe310000`). Without it FreeBSD sees the eMMC as write-protected.
+
+U-Boot (EFI boot method) loads it from `dtb/rockchip/rk3568-napi2.dtb` on the EFI
+partition and passes it to the FreeBSD loader. On the way it adds the MAC
+addresses (`local-mac-address`) derived from the SoC serial number.
+
+## U-Boot
+
+`u-boot-napi2-rk3568.bin.xz` in the release holds sectors 64–32767 of the eMMC of
+a NAPI2 board. It is Armbian U-Boot `2026.04_armbian-2026.04-S88dc-P5c43-H2165-V096d-Bd800-R448a`
+(SPL + TF-A + U-Boot proper) built by [napilab/build](https://github.com/napilab/build).
+It contains only the built-in default environment. License GPL-2.0+; source:
+U-Boot v2026.04 with the patches in `patch/u-boot/v2026.04` of napilab/build.
+
+Boot order: `boot_targets=mmc1 mmc0 ...` (SD first, then eMMC), `bootcmd=bootflow scan -lb`.
+
+## License
+
+The scripts and patches are under the BSD 2-Clause license (see `LICENSE`).
+Patch 0001 is an upstream FreeBSD commit. FreeBSD itself is under its own licenses.
+U-Boot is GPL-2.0+.
