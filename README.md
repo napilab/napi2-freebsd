@@ -11,7 +11,7 @@ and a ready image in [Releases](../../releases).
 | Part | State |
 |---|---|
 | Boot via U-Boot 2026.04 (EFI) from SD and eMMC | works |
-| eMMC (HS200, 200 MHz, 8-bit) | works with patches 0001–0003. Tested: full read, write/verify of 4 GB, system installed and booting from it |
+| eMMC (HS200, 200 MHz, 8-bit) | works with patches 0001–0003 and 0007. Tested: full read, write/verify of 4 GB, 40+ GB of sustained writes on UFS without errors, system installed and booting from it |
 | SD card | works (50 MHz) |
 | end0 / `eqos1` Gigabit Ethernet | works, 0 % loss; PHY loopback test passes. MAC from the SoC OTP via U-Boot (patch 0004) |
 | end1 / `eqos0` | PHY loopback test passes (12004/12004 frames, 0 errors); not tested with a cable yet |
@@ -70,8 +70,14 @@ official MANIFEST. It applies `patches/*.patch` and builds `GENERIC` for arm64.
   (tested with LLVM 21 on Ubuntu, aarch64 host).
 
 The build is reproducible: the same patches give the same kernel, byte for byte.
-Release `v15.1-napi2-1` was built from patches 0001–0004 (commit `8a0d636`), and its
-kernel has sha256 `0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491`.
+
+| Release | Patches | Kernel sha256 |
+|---|---|---|
+| `v15.1-napi2-2` | 0001–0007 | `929470ef2bc2154bbc04f29f64377272d019ae916208c6a743e975c51a2c7fa3` |
+| `v15.1-napi2-1` | 0001–0004 (commit `8a0d636`) | `0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491` |
+
+`v15.1-napi2-1` lacks patch 0007: under sustained writes the eMMC can hit a data
+timeout and the system panics. Use `v15.1-napi2-2` or later.
 
 Modules are not rebuilt: the image takes them from the official `kernel.txz`.
 They come from the same source, so they match the patched kernel.
@@ -108,6 +114,7 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0004-eqos-mac-address-from-dt` | `eqos` takes `mac-address` / `local-mac-address` from the DT before the registers or a random address | not upstream |
 | `0005-eqos-attach-dt-phy-only` | attach only the PHY from `phy-handle`. The RTL8211F also answers on the broadcast address 0, so before this one chip was attached twice | not upstream |
 | `0006-eqos-phy-loopback-sysctl` | `dev.eqos.N.phy_loopback` test mode, see below | not upstream |
+| `0007-sdhci-rk3568-max-data-timeout` | the data timeout counter runs at 24 MHz (`timer` clock), but the capabilities register says 1 MHz, so the generic "1 s" timeout was really 44 ms. The eMMC is sometimes busy for 60–350 ms under sustained writes, which caused write errors and a UFS panic. Use the maximum timeout | not upstream |
 
 ## Testing Ethernet without a cable
 

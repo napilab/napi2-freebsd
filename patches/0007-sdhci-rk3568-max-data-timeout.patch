@@ -1,0 +1,34 @@
+Subject: sdhci rk3568: use the maximum data timeout
+
+The dwcmshc data timeout counter runs from the "timer" clock, which is
+24 MHz on RK3568, but the capabilities register reports 1 MHz. The
+generic sdhci code programs what it believes is 1 s (value 7) and gets
+about 44 ms. Under sustained writes the eMMC sometimes stays busy for
+64-351 ms (measured with DTrace: 14 such requests in 24 GB of writes),
+so writes failed with a data timeout. On a UFS root that ended in
+"panic: UFS: root fs would be forcibly unmounted".
+
+Set SDHCI_QUIRK_BROKEN_TIMEOUT_VAL (value 0xE, about 5.6 s at 24 MHz).
+A request that really hangs is still caught by the 10 s software
+timeout.
+---
+--- a/sys/dev/sdhci/sdhci_fdt_rockchip.c
++++ b/sys/dev/sdhci/sdhci_fdt_rockchip.c
+@@ -375,6 +375,17 @@
+ 			return (ENXIO);
+ 		}
+ 		clk_enable(sc->clk_core);
++		/*
++		 * The data timeout counter runs from the "timer" clock
++		 * (24 MHz), but the capabilities register says 1 MHz.  The
++		 * generic code then programs what it thinks is 1 s and gets
++		 * about 44 ms.  eMMC writes can keep the card busy for some
++		 * hundreds of ms (internal garbage collection), which ends
++		 * in a data timeout and a lost write.  Use the maximum
++		 * hardware timeout (about 5.6 s at 24 MHz); a request that
++		 * really hangs is still caught by the sdhci software timeout.
++		 */
++		sc->quirks |= SDHCI_QUIRK_BROKEN_TIMEOUT_VAL;
+ 		break;
+ 	default:
+ 		break;
