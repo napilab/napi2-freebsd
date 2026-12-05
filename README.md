@@ -74,11 +74,12 @@ The build is reproducible: the same patches give the same kernel, byte for byte.
 
 | Release | Patches | Kernel sha256 |
 |---|---|---|
+| `v15.1-napi2-3` | 0001–0011 | `2908ad7d23d2c784e4a17bd12766a9dfa46fc07cb813fca78462892f90fa2553` |
 | `v15.1-napi2-2` | 0001–0007 | `929470ef2bc2154bbc04f29f64377272d019ae916208c6a743e975c51a2c7fa3` |
 | `v15.1-napi2-1` | 0001–0004 (commit `8a0d636`) | `0f8591dbb04be8a93a56a646e1da5008b6de2b7444eaeb21493c78f290dea491` |
 
 `v15.1-napi2-1` lacks patch 0007: under sustained writes the eMMC can hit a data
-timeout and the system panics. Use `v15.1-napi2-2` or later.
+timeout and the system panics. Use `v15.1-napi2-3` (or at least `-2`).
 
 Modules are not rebuilt: the image takes them from the official `kernel.txz`.
 They come from the same source, so they match the patched kernel.

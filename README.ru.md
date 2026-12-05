@@ -41,7 +41,7 @@ xz -dc napi2-freebsd-15.1.img.xz | sudo dd of=/dev/sdX bs=1M conv=fsync status=p
 
 - Ядро: `scripts/build-kernel.sh`. Работает на FreeBSD и на Linux через
   `tools/build/make.py` и LLVM. Сборка воспроизводимая: sha256 ядра совпадает с релизным
-  (`v15.1-napi2-2`: `929470ef…`).
+  (`v15.1-napi2-3`: `2908ad7d…`).
 - Образ: `scripts/make-image.sh` (FreeBSD, root).
 
 ## Патчи
@@ -64,4 +64,4 @@ xz -dc napi2-freebsd-15.1.img.xz | sudo dd of=/dev/sdX bs=1M conv=fsync status=p
 
 Патчи 0003 (в части DLL и UHS) и 0004–0011 в официальной FreeBSD пока отсутствуют.
 
-В релизе `v15.1-napi2-1` патча 0007 нет: при длительной записи на eMMC система может упасть в панику. Используйте `v15.1-napi2-2`.
+В релизе `v15.1-napi2-1` патча 0007 нет: при длительной записи на eMMC система может упасть в панику. Используйте `v15.1-napi2-3`.
