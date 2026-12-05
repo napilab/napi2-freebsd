@@ -17,7 +17,7 @@ and a ready image in [Releases](../../releases).
 | end1 / `eqos0` | works with a cable at 1 Gb/s (DHCP, 0 % loss); PHY loopback test passes |
 | Port LEDs (link, activity) | work with patch 0008 |
 | USB | all three connectors work: both USB-A (patch 0009) and Type-C (patches 0009, 0010; USB 2.0 only, as the DT says `maximum-speed = "high-speed"`). Tested with flash drives and an RTL8153 Ethernet adapter. USB 3.0 speed on the USB3 port not tested yet. With nothing in the second USB-A port, OHCI logs a device that fails `set address` at boot (harmless, cause unknown) |
-| RTC | DS1338 on I2C1 is used for the system time (patch 0011, `ds13rtc_load="YES"` in loader.conf). It keeps time across reboots, but on the test board it lost the time with power off (no battery or dead battery); time comes from NTP |
+| RTC | DS1338 on I2C1 is used for the system time (patch 0011, `ds13rtc_load="YES"` in loader.conf). It keeps time across reboots, but the test board has no battery fitted, so the time is lost with power off; time comes from NTP |
 | RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
 
 Stock FreeBSD 15.1 does not see the eMMC at all. In `main` (the future 16.0) the
