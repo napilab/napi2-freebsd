@@ -14,7 +14,8 @@ and a ready image in [Releases](../../releases).
 | eMMC (HS200, 200 MHz, 8-bit) | works with patches 0001–0003 and 0007. Tested: full read, write/verify of 4 GB, 40+ GB of sustained writes on UFS without errors, system installed and booting from it |
 | SD card | works (50 MHz) |
 | end0 / `eqos1` Gigabit Ethernet | works, 0 % loss; PHY loopback test passes. MAC from the SoC OTP via U-Boot (patch 0004) |
-| end1 / `eqos0` | PHY loopback test passes (12004/12004 frames, 0 errors); not tested with a cable yet |
+| end1 / `eqos0` | works with a cable at 1 Gb/s (DHCP, 0 % loss); PHY loopback test passes |
+| Port LEDs (link, activity) | work with patch 0008 |
 | USB | partly: one device fails to enumerate (`set address failed`) |
 | RTC | not working (`efirtc0: cannot read EFI realtime clock`); time comes from NTP |
 | RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
@@ -115,6 +116,7 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0005-eqos-attach-dt-phy-only` | attach only the PHY from `phy-handle`. The RTL8211F also answers on the broadcast address 0, so before this one chip was attached twice | not upstream |
 | `0006-eqos-phy-loopback-sysctl` | `dev.eqos.N.phy_loopback` test mode, see below | not upstream |
 | `0007-sdhci-rk3568-max-data-timeout` | the data timeout counter runs at 24 MHz (`timer` clock), but the capabilities register says 1 MHz, so the generic "1 s" timeout was really 44 ms. The eMMC is sometimes busy for 60–350 ms under sustained writes, which caused write errors and a UFS panic. Use the maximum timeout | not upstream |
+| `0008-eqos-phy-leds-from-dt` | write the RTL8211x LED register (page 0xd04, reg 0x10) from the DT property `realtek,led-data`, as the Armbian Linux driver does. Without it the port LEDs stay off | not upstream |
 
 ## Testing Ethernet without a cable
 

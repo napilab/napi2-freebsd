@@ -1,0 +1,88 @@
+Subject: eqos: set the RTL8211x LED register from "realtek,led-data"
+
+The NAPI2 device tree gives the PHY LED configuration in the
+"realtek,led-data" property of the PHY node, as read by the Linux
+realtek PHY driver in Armbian (it writes the value to the LED control
+register, page 0xd04, register 0x10). FreeBSD ignored it, so the port
+LEDs stayed off. Write the register after the PHY is attached and again
+on every interface init (a PHY reset may restore the default).
+---
+--- a/sys/dev/eqos/if_eqos.c
++++ b/sys/dev/eqos/if_eqos.c
+@@ -172,6 +172,32 @@
+ 	return (0);
+ }
+ 
++/*
++ * Realtek RTL8211x LED control register (LCR): page 0xd04, register 0x10.
++ * The device tree gives its value in "realtek,led-data", as used by the
++ * Linux realtek PHY driver in Armbian.  Without it the LEDs stay off.
++ */
++#define	RTL821X_PAGE_SELECT	0x1f
++#define	RTL821X_LED_PAGE	0xd04
++#define	RTL821X_LED_LCR		0x10
++
++static void
++eqos_phy_led_init(struct eqos_softc *sc)
++{
++	int page;
++
++	if (sc->phy_led_data < 0)
++		return;
++	page = eqos_miibus_readreg(sc->dev, sc->phy_addr, RTL821X_PAGE_SELECT);
++	if (page < 0)
++		return;
++	eqos_miibus_writereg(sc->dev, sc->phy_addr, RTL821X_PAGE_SELECT,
++	    RTL821X_LED_PAGE);
++	eqos_miibus_writereg(sc->dev, sc->phy_addr, RTL821X_LED_LCR,
++	    sc->phy_led_data);
++	eqos_miibus_writereg(sc->dev, sc->phy_addr, RTL821X_PAGE_SELECT, page);
++}
++
+ static void
+ eqos_miibus_statchg(device_t dev)
+ {
+@@ -591,6 +617,7 @@
+ 	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, IFF_DRV_OACTIVE);
+ 
+ 	mii_mediachg(mii);
++	eqos_phy_led_init(sc);
+ 	callout_reset(&sc->callout, hz, eqos_tick, sc);
+ 
+ 	EQOS_UNLOCK(sc);
+@@ -1314,6 +1341,7 @@
+ 	 * the same chip twice.
+ 	 */
+ 	phyloc = MII_PHY_ANY;
++	sc->phy_led_data = -1;
+ #ifdef FDT
+ 	{
+ 		phandle_t node, phy;
+@@ -1326,6 +1354,9 @@
+ 			if (OF_getencprop(phy, "reg", &reg, sizeof(reg)) > 0 &&
+ 			    reg < MII_NPHY)
+ 				phyloc = reg;
++			if (OF_getencprop(phy, "realtek,led-data", &reg,
++			    sizeof(reg)) > 0)
++				sc->phy_led_data = reg & 0xffff;
+ 		}
+ 	}
+ #endif
+@@ -1343,6 +1374,7 @@
+ 
+ 		sc->phy_addr = miisc != NULL ? miisc->mii_phy : 0;
+ 	}
++	eqos_phy_led_init(sc);
+ 	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+ 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+ 	    "phy_loopback", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0,
+--- a/sys/dev/eqos/if_eqos_var.h
++++ b/sys/dev/eqos/if_eqos_var.h
+@@ -85,6 +85,7 @@
+ 	bool			link_up;
+ 	bool			phy_loopback;	/* test mode, see sysctl */
+ 	int			phy_addr;
++	int			phy_led_data;	/* -1: leave PHY LEDs alone */
+ 	int			tx_watchdog;
+ 
+ 	bool			thresh_dma_mode;
