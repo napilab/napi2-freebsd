@@ -1,0 +1,50 @@
+Subject: gpioled: honour linux,default-trigger "heartbeat" and "default-on"
+
+NAPI2 has a status LED (led-work, GPIO0_B7) with
+linux,default-trigger = "heartbeat" in the DT. Linux blinks it as a
+heartbeat; FreeBSD ignored the property, so the LED just stayed on.
+
+When the property is "heartbeat", set the led(4) pattern "sAcAh": on
+0.1 s, off 0.3 s, on 0.1 s, off 0.8 s. When it is "default-on", turn the
+LED on. Other triggers are ignored. The LED stays under led(4) control,
+so /dev/led/<name> can still override it.
+
+---
+--- a/sys/dev/gpio/gpioled_fdt.c
++++ b/sys/dev/gpio/gpioled_fdt.c
+@@ -75,6 +75,27 @@
+ 		gpio_pin_set_active(led->pin, onoff);
+ }
+ 
++/*
++ * Linux "linux,default-trigger": "heartbeat" is approximated with a led(4)
++ * pattern (on 0.1 s, off 0.3 s, on 0.1 s, off 0.8 s), "default-on" turns
++ * the LED on.  Other triggers are left alone.
++ */
++static void
++gpioleds_default_trigger(struct gpioleds_softc *sc, phandle_t node,
++    const char *name)
++{
++	char *trigger;
++
++	if (OF_getprop_alloc(node, "linux,default-trigger",
++	    (void **)&trigger) == -1)
++		return;
++	if (strcmp(trigger, "heartbeat") == 0)
++		led_set(name, "sAcAh");
++	else if (strcmp(trigger, "default-on") == 0)
++		led_set(name, "1");
++	OF_prop_free(trigger);
++}
++
+ static void
+ gpioleds_attach_led(struct gpioleds_softc *sc, phandle_t node,
+     struct gpioled *led)
+@@ -123,6 +144,7 @@
+ 
+ 	led->leddev = led_create_state(gpioled_control, led, name,
+ 	    state);
++	gpioleds_default_trigger(sc, node, name);
+ 
+ 	if (name != NULL)
+ 		OF_prop_free(name);
