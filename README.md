@@ -17,7 +17,7 @@ and a ready image in [Releases](../../releases).
 | end1 / `eqos0` | works with a cable at 1 Gb/s (DHCP, 0 % loss); PHY loopback test passes |
 | Port LEDs (link, activity) | work with patch 0008 |
 | USB | all three connectors work: both USB-A (patch 0009) and Type-C (patches 0009, 0010; USB 2.0 only, as the DT says `maximum-speed = "high-speed"`). Tested with flash drives and an RTL8153 Ethernet adapter. USB 3.0 speed on the USB3 port not tested yet. With nothing in the second USB-A port, OHCI logs a device that fails `set address` at boot (harmless, cause unknown) |
-| RTC | not working (`efirtc0: cannot read EFI realtime clock`); time comes from NTP |
+| RTC | DS1338 on I2C1 is used for the system time (patch 0011, `ds13rtc_load="YES"` in loader.conf). It keeps time across reboots, but on the test board it lost the time with power off (no battery or dead battery); time comes from NTP |
 | RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
 
 Stock FreeBSD 15.1 does not see the eMMC at all. In `main` (the future 16.0) the
@@ -119,6 +119,7 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0008-eqos-phy-leds-from-dt` | write the RTL8211x LED register (page 0xd04, reg 0x10) from the DT property `realtek,led-data`, as the Armbian Linux driver does. Without it the port LEDs stay off | not upstream |
 | `0009-rk_usb2phy-otg-port-host` | `rk_usb2phy` supported only the PHY `host-port`. The second USB-A port (EHCI/OHCI) is on the `otg-port` of the second PHY, so it saw no devices. Register `otg-port` too and take it out of suspend (host use only) | not upstream |
 | `0010-dwc3-xhci-honor-maximum-speed-high-speed` | honor `maximum-speed = "high-speed"` on dwc3: leave the USB 3 root port unpowered. Before, a USB 3 device in the Type-C port kept trying SuperSpeed and never fell back to USB 2.0 | not upstream |
+| `0011-rk8xx-respect-rtc0-alias` | do not use the RK809 PMIC RTC as the system clock when the DT alias `rtc0` points at another RTC (NAPI2: the DS1338), as Linux does. Needs `ds13rtc_load="YES"` in `/boot/loader.conf` (the image has it) | not upstream |
 
 ## Testing Ethernet without a cable
 

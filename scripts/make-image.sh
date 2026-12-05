@@ -67,6 +67,11 @@ growfs_enable="YES"
 growfs_swap_size="0"
 dumpdev="NO"
 EOF
+# The battery-backed DS1338 RTC is a module; load it before the kernel
+# reads the time (see patch 0011).
+cat > "$R/boot/loader.conf" <<EOF
+ds13rtc_load="YES"
+EOF
 touch "$R/firstboot"
 mkdir -p "$R/usr/local/sbin"
 install -m 755 "$HERE/install-emmc.sh" "$R/usr/local/sbin/napi2-install-emmc"

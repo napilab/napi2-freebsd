@@ -1,0 +1,58 @@
+Subject: rk8xx: do not use the PMIC RTC as system clock when rtc0 is elsewhere
+
+NAPI2 has two RTCs: the one in the RK809 PMIC and a DS1338 on I2C1. The
+DT alias rtc0 points at the DS1338 (Linux sets the system time from
+rtc0). The PMIC RTC does not keep the time with power off, but FreeBSD
+registered it first, so after a power cycle the system booted with a
+stale time (seen: almost a day behind) until NTP corrected it.
+
+If the rtc0 alias names another node, do not register the PMIC RTC as
+a time-of-day clock. Note: ds13rtc is a module and must be loaded by
+the loader (ds13rtc_load="YES"), otherwise it attaches after the kernel
+reads the time.
+---
+--- a/sys/dev/iicbus/pmic/rockchip/rk8xx.c
++++ b/sys/dev/iicbus/pmic/rockchip/rk8xx.c
+@@ -67,6 +67,27 @@
+ 	return (iicdev_writeto(dev, reg, data, size, IIC_INTRWAIT));
+ }
+ 
++/*
++ * True if the DT "rtc0" alias names a node other than this PMIC.  Linux sets
++ * the system time from rtc0, so boards point it at their battery-backed RTC
++ * (NAPI2: a DS1338); the PMIC RTC then loses the time when power is off.
++ */
++static bool
++rk8xx_rtc0_elsewhere(device_t dev)
++{
++	phandle_t aliases, node;
++	char path[256];
++
++	aliases = OF_finddevice("/aliases");
++	if (aliases == -1)
++		return (false);
++	memset(path, 0, sizeof(path));
++	if (OF_getprop(aliases, "rtc0", path, sizeof(path) - 1) <= 0)
++		return (false);
++	node = OF_finddevice(path);
++	return (node != -1 && node != ofw_bus_get_node(dev));
++}
++
+ static void
+ rk8xx_start(void *pdev)
+ {
+@@ -95,8 +116,12 @@
+ 		device_printf(dev, "Chip Version: %x\n", data[1] & 0xf);
+ 	}
+ 
+-	/* Register this as a 1Hz clock */
+-	clock_register(dev, 1000000);
++	/* Register this as a 1Hz clock, unless the DT prefers another RTC */
++	if (rk8xx_rtc0_elsewhere(dev))
++		device_printf(dev, "rtc0 is another device, "
++		    "not using the PMIC RTC as time-of-day clock\n");
++	else
++		clock_register(dev, 1000000);
+ 
+ 	config_intrhook_disestablish(&sc->intr_hook);
+ }
