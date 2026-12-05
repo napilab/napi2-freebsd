@@ -1,0 +1,154 @@
+Subject: uart_snps: RS485 driver enable on rts-gpios
+
+NAPI2 has an RS485 transceiver on UART7 whose driver enable (DE, with
+/RE tied to it) is a GPIO given in the DT as "rts-gpios", with
+"linux,rs485-enabled-at-boot-time". Linux asserts it while sending.
+FreeBSD left it alone, so the port never transmitted (DE low) or never
+received (DE high).
+
+When the DT enables RS485 at boot, take the rts-gpios pin as an output:
+- keep it released, so the port is receiving;
+- assert it before each transmit;
+- release it on the TX idle interrupt, once LSR.TEMT shows the last stop
+  bit has left the shift register. This is a busy wait in the interrupt
+  filter of at most one character time (bounded to 20 ms).
+
+"rs485-rts-active-low" inverts the level.
+
+---
+--- a/sys/dev/uart/uart_dev_snps.c
++++ b/sys/dev/uart/uart_dev_snps.c
+@@ -28,10 +28,12 @@
+ #include <sys/bus.h>
+ #include <sys/kernel.h>
+ #include <sys/module.h>
++#include <sys/gpio.h>
+ #include <machine/bus.h>
+ 
+ #include <dev/uart/uart.h>
+ #include <dev/uart/uart_bus.h>
++#include <dev/uart/uart_cpu.h>
+ #include <dev/uart/uart_cpu_fdt.h>
+ #include <dev/uart/uart_dev_ns8250.h>
+ 
+@@ -39,7 +41,9 @@
+ #include <dev/ofw/ofw_bus_subr.h>
+ 
+ #include <dev/clk/clk.h>
++#include <dev/gpio/gpiobusvar.h>
+ #include <dev/hwreset/hwreset.h>
++#include <dev/ic/ns16550.h>
+ 
+ #include "uart_if.h"
+ 
+@@ -49,9 +53,49 @@
+ 	clk_t			baudclk;
+ 	clk_t			apb_pclk;
+ 	hwreset_t		reset;
++	gpio_pin_t		rs485_de;	/* RS485 driver enable, or NULL */
++	bool			rs485_de_on;	/* DE level while sending */
+ };
+ 
+ /*
++ * RS485 half duplex, as Linux does for "rts-gpios" with
++ * "linux,rs485-enabled-at-boot-time": the transceiver driver enable (DE)
++ * pin is asserted while transmitting and released once the last stop bit
++ * has left the shift register, so the transceiver is receiving otherwise.
++ */
++static int
++snps_bus_transmit(struct uart_softc *sc)
++{
++	struct snps_softc *ssc = (struct snps_softc *)sc;
++
++	if (ssc->rs485_de != NULL)
++		gpio_pin_set_active(ssc->rs485_de, ssc->rs485_de_on);
++	return (ns8250_bus_transmit(sc));
++}
++
++static int
++snps_bus_ipend(struct uart_softc *sc)
++{
++	struct snps_softc *ssc = (struct snps_softc *)sc;
++	struct uart_bas *bas = &sc->sc_bas;
++	int ipend, n;
++
++	ipend = ns8250_bus_ipend(sc);
++	if ((ipend & SER_INT_TXIDLE) != 0 && ssc->rs485_de != NULL) {
++		/* THR is empty; wait (up to 20 ms) for the shift register. */
++		uart_lock(sc->sc_hwmtx);
++		for (n = 0; n < 20000; n++) {
++			if (uart_getreg(bas, REG_LSR) & LSR_TEMT)
++				break;
++			DELAY(1);
++		}
++		uart_unlock(sc->sc_hwmtx);
++		gpio_pin_set_active(ssc->rs485_de, !ssc->rs485_de_on);
++	}
++	return (ipend);
++}
++
++/*
+  * To use early printf on 64 bits Allwinner SoC, add to kernel config
+  * options SOCDEV_PA=0x0
+  * options EARLY_PRINTF=snps
+@@ -93,11 +137,11 @@
+ 	KOBJMETHOD(uart_flush,		ns8250_bus_flush),
+ 	KOBJMETHOD(uart_getsig,		ns8250_bus_getsig),
+ 	KOBJMETHOD(uart_ioctl,		ns8250_bus_ioctl),
+-	KOBJMETHOD(uart_ipend,		ns8250_bus_ipend),
++	KOBJMETHOD(uart_ipend,		snps_bus_ipend),
+ 	KOBJMETHOD(uart_param,		ns8250_bus_param),
+ 	KOBJMETHOD(uart_receive,	ns8250_bus_receive),
+ 	KOBJMETHOD(uart_setsig,		ns8250_bus_setsig),
+-	KOBJMETHOD(uart_transmit,	ns8250_bus_transmit),
++	KOBJMETHOD(uart_transmit,	snps_bus_transmit),
+ 	KOBJMETHOD(uart_txbusy,		ns8250_bus_txbusy),
+ 	KOBJMETHOD(uart_grab,		ns8250_bus_grab),
+ 	KOBJMETHOD(uart_ungrab,		ns8250_bus_ungrab),
+@@ -233,12 +277,35 @@
+ 	return (BUS_PROBE_VENDOR);
+ }
+ 
++static void
++snps_rs485_init(device_t dev, struct snps_softc *sc)
++{
++	phandle_t node;
++	gpio_pin_t pin;
++
++	node = ofw_bus_get_node(dev);
++	if (!OF_hasprop(node, "linux,rs485-enabled-at-boot-time") &&
++	    !OF_hasprop(node, "rs485-enabled-at-boot-time"))
++		return;
++	if (gpio_pin_get_by_ofw_property(dev, node, "rts-gpios", &pin) != 0) {
++		device_printf(dev, "RS485: cannot get rts-gpios\n");
++		return;
++	}
++	/* DE is asserted on send unless the DT says the RTS line is inverted */
++	sc->rs485_de_on = !OF_hasprop(node, "rs485-rts-active-low");
++	gpio_pin_setflags(pin, GPIO_PIN_OUTPUT);
++	gpio_pin_set_active(pin, !sc->rs485_de_on);
++	sc->rs485_de = pin;
++	device_printf(dev, "RS485 mode, driver enable on rts-gpios\n");
++}
++
+ static int
+ snps_attach(device_t dev)
+ {
+ 	phandle_t node;
+ 	int ret;
+ 
++	snps_rs485_init(dev, device_get_softc(dev));
+ 	ret = uart_bus_attach(dev);
+ 	if (ret == 0) {
+ 		node = ofw_bus_get_node(dev);
+@@ -265,6 +332,10 @@
+ 	error = uart_bus_detach(dev);
+ 	if (error != 0)
+ 		return (error);
++	if (sc->rs485_de != NULL) {
++		gpio_pin_release(sc->rs485_de);
++		sc->rs485_de = NULL;
++	}
+ 
+ 	if (reset != NULL) {
+ 		error = hwreset_assert(reset);

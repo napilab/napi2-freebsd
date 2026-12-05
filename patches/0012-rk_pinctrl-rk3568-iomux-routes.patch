@@ -1,0 +1,172 @@
+Subject: rk_pinctrl: apply the RK3568 iomux routes (UART7 M1 RX on NAPI2)
+
+On RK3568 a function with several pin groups (UARTs, I2C, SPI, CAN, PWM,
+GMAC1, ...) also needs the group selected in GRF_IOFUNC_SELx (or
+PMU_GRF_SOC_CON4). Otherwise only its outputs reach the pins: the inputs
+stay on the M0 group. FreeBSD only did this for GMAC1. NAPI2 has its RS485
+port on UART7 group M1, so TX worked but nothing was ever received.
+
+Use the full route table from Linux pinctrl-rockchip.c
+(rk3568_mux_route_data) when a pin is muxed. GMAC1 gets the same values
+as before.
+
+---
+--- a/sys/arm64/rockchip/rk_pinctrl.c
++++ b/sys/arm64/rockchip/rk_pinctrl.c
+@@ -764,9 +764,124 @@
+ 	.get_bias_value = rk3399_get_bias_value,
+ };
+ 
+-#define	GRF_IOFUNC_SEL0		0x0300
+-#define	 GMAC1_IOMUX_SEL_M0		0x01000000
+-#define	 GMAC1_IOMUX_SEL_M1		0x01000100
++/*
++ * RK3568 "iomux routes": a function with several pin groups (UART7 M0/M1/M2,
++ * GMAC1 M0/M1, ...) also needs its input selected in GRF_IOFUNC_SELx (or
++ * PMU_GRF_SOC_CON4), otherwise only its outputs work.  Table from Linux
++ * pinctrl-rockchip.c rk3568_mux_route_data; pin is the pin number within
++ * the bank (RK_PC4 = 20).
++ */
++struct rk_pinctrl_route {
++	uint8_t		pmu;
++	uint8_t		bank;
++	uint8_t		pin;
++	uint8_t		func;
++	uint16_t	reg;
++	uint32_t	val;
++};
++
++#define	RK3568_ROUTE(_t, _b, _p, _f, _r, _h, _l, _v)			\
++	{ .pmu = RK3568_ROUTE_##_t, .bank = _b, .pin = _p, .func = _f,	\
++	  .reg = _r, .val = (((1u << ((_h) - (_l) + 1)) - 1) << ((_l) + 16)) | \
++	  ((_v) << (_l)) }
++#define	RK3568_ROUTE_GRF	0
++#define	RK3568_ROUTE_PMU	1
++
++static const struct rk_pinctrl_route rk3568_routes[] = {
++	RK3568_ROUTE(PMU, 0, 15, 1, 0x0110,  1,  0, 0),	/* PWM0 IO mux M0 */
++	RK3568_ROUTE(PMU, 0, 23, 2, 0x0110,  1,  0, 1),	/* PWM0 IO mux M1 */
++	RK3568_ROUTE(PMU, 0, 16, 1, 0x0110,  3,  2, 0),	/* PWM1 IO mux M0 */
++	RK3568_ROUTE(PMU, 0, 13, 4, 0x0110,  3,  2, 1),	/* PWM1 IO mux M1 */
++	RK3568_ROUTE(PMU, 0, 17, 1, 0x0110,  5,  4, 0),	/* PWM2 IO mux M0 */
++	RK3568_ROUTE(PMU, 0, 14, 4, 0x0110,  5,  4, 1),	/* PWM2 IO mux M1 */
++	RK3568_ROUTE(GRF, 0, 11, 2, 0x0300,  0,  0, 0),	/* CAN0 IO mux M0 */
++	RK3568_ROUTE(GRF, 2,  1, 4, 0x0300,  0,  0, 1),	/* CAN0 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  1, 3, 0x0300,  2,  2, 0),	/* CAN1 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 19, 3, 0x0300,  2,  2, 1),	/* CAN1 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 13, 3, 0x0300,  4,  4, 0),	/* CAN2 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 10, 4, 0x0300,  4,  4, 1),	/* CAN2 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 20, 1, 0x0300,  6,  6, 0),	/* HPDIN IO mux M0 */
++	RK3568_ROUTE(GRF, 0, 18, 2, 0x0300,  6,  6, 1),	/* HPDIN IO mux M1 */
++	RK3568_ROUTE(GRF, 3,  9, 3, 0x0300,  8,  8, 0),	/* GMAC1 IO mux M0 */
++	RK3568_ROUTE(GRF, 4,  7, 3, 0x0300,  8,  8, 1),	/* GMAC1 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 25, 1, 0x0300, 10, 10, 0),	/* HDMITX IO mux M0 */
++	RK3568_ROUTE(GRF, 0, 23, 1, 0x0300, 10, 10, 1),	/* HDMITX IO mux M1 */
++	RK3568_ROUTE(GRF, 0, 14, 1, 0x0300, 14, 14, 0),	/* I2C2 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 12, 1, 0x0300, 14, 14, 1),	/* I2C2 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  0, 1, 0x0304,  0,  0, 0),	/* I2C3 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 14, 4, 0x0304,  0,  0, 1),	/* I2C3 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 10, 1, 0x0304,  2,  2, 0),	/* I2C4 IO mux M0 */
++	RK3568_ROUTE(GRF, 2,  9, 2, 0x0304,  2,  2, 1),	/* I2C4 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 12, 4, 0x0304,  4,  4, 0),	/* I2C5 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 24, 2, 0x0304,  4,  4, 1),	/* I2C5 IO mux M1 */
++	RK3568_ROUTE(GRF, 3,  9, 5, 0x0304, 14, 14, 0),	/* PWM8 IO mux M0 */
++	RK3568_ROUTE(GRF, 1, 29, 4, 0x0304, 14, 14, 1),	/* PWM8 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 10, 5, 0x0308,  0,  0, 0),	/* PWM9 IO mux M0 */
++	RK3568_ROUTE(GRF, 1, 30, 4, 0x0308,  0,  0, 1),	/* PWM9 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 13, 5, 0x0308,  2,  2, 0),	/* PWM10 IO mux M0 */
++	RK3568_ROUTE(GRF, 2,  1, 2, 0x0308,  2,  2, 1),	/* PWM10 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 14, 5, 0x0308,  4,  4, 0),	/* PWM11 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 16, 3, 0x0308,  4,  4, 1),	/* PWM11 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 15, 2, 0x0308,  6,  6, 0),	/* PWM12 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 21, 1, 0x0308,  6,  6, 1),	/* PWM12 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 16, 2, 0x0308,  8,  8, 0),	/* PWM13 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 22, 1, 0x0308,  8,  8, 1),	/* PWM13 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 20, 1, 0x0308, 10, 10, 0),	/* PWM14 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 18, 1, 0x0308, 10, 10, 1),	/* PWM14 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 21, 1, 0x0308, 12, 12, 0),	/* PWM15 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 19, 1, 0x0308, 12, 12, 1),	/* PWM15 IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 26, 3, 0x0308, 14, 14, 0),	/* SDMMC2 IO mux M0 */
++	RK3568_ROUTE(GRF, 3,  5, 5, 0x0308, 14, 14, 1),	/* SDMMC2 IO mux M1 */
++	RK3568_ROUTE(GRF, 0, 13, 2, 0x030c,  0,  0, 0),	/* SPI0 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 27, 3, 0x030c,  0,  0, 1),	/* SPI0 IO mux M1 */
++	RK3568_ROUTE(GRF, 2, 13, 3, 0x030c,  2,  2, 0),	/* SPI1 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 19, 3, 0x030c,  2,  2, 1),	/* SPI1 IO mux M1 */
++	RK3568_ROUTE(GRF, 2, 17, 4, 0x030c,  4,  4, 0),	/* SPI2 IO mux M0 */
++	RK3568_ROUTE(GRF, 3,  0, 3, 0x030c,  4,  4, 1),	/* SPI2 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 11, 4, 0x030c,  6,  6, 0),	/* SPI3 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 18, 2, 0x030c,  6,  6, 1),	/* SPI3 IO mux M1 */
++	RK3568_ROUTE(GRF, 2, 12, 2, 0x030c,  8,  8, 0),	/* UART1 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 30, 4, 0x030c,  8,  8, 1),	/* UART1 IO mux M1 */
++	RK3568_ROUTE(GRF, 0, 25, 1, 0x030c, 10, 10, 0),	/* UART2 IO mux M0 */
++	RK3568_ROUTE(GRF, 1, 29, 2, 0x030c, 10, 10, 1),	/* UART2 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  1, 2, 0x030c, 12, 12, 0),	/* UART3 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 15, 4, 0x030c, 12, 12, 1),	/* UART3 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  6, 2, 0x030c, 14, 14, 0),	/* UART4 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 10, 4, 0x030c, 14, 14, 1),	/* UART4 IO mux M1 */
++	RK3568_ROUTE(GRF, 2,  2, 3, 0x0310,  0,  0, 0),	/* UART5 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 18, 4, 0x0310,  0,  0, 1),	/* UART5 IO mux M1 */
++	RK3568_ROUTE(GRF, 2,  4, 3, 0x0310,  2,  2, 0),	/* UART6 IO mux M0 */
++	RK3568_ROUTE(GRF, 1, 29, 3, 0x0310,  2,  2, 1),	/* UART6 IO mux M1 */
++	RK3568_ROUTE(GRF, 2,  6, 3, 0x0310,  5,  4, 0),	/* UART7 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 20, 4, 0x0310,  5,  4, 1),	/* UART7 IO mux M1 */
++	RK3568_ROUTE(GRF, 4,  2, 4, 0x0310,  5,  4, 2),	/* UART7 IO mux M2 */
++	RK3568_ROUTE(GRF, 2, 21, 3, 0x0310,  6,  6, 0),	/* UART8 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 31, 4, 0x0310,  6,  6, 1),	/* UART8 IO mux M1 */
++	RK3568_ROUTE(GRF, 2,  8, 3, 0x0310,  9,  8, 0),	/* UART9 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 21, 4, 0x0310,  9,  8, 1),	/* UART9 IO mux M1 */
++	RK3568_ROUTE(GRF, 4,  4, 4, 0x0310,  9,  8, 2),	/* UART9 IO mux M2 */
++	RK3568_ROUTE(GRF, 1,  2, 1, 0x0310, 11, 10, 0),	/* I2S1 IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 22, 4, 0x0310, 11, 10, 1),	/* I2S1 IO mux M1 */
++	RK3568_ROUTE(GRF, 2, 24, 5, 0x0310, 11, 10, 2),	/* I2S1 IO mux M2 */
++	RK3568_ROUTE(GRF, 2, 17, 1, 0x0310, 12, 12, 0),	/* I2S2 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 14, 5, 0x0310, 12, 12, 1),	/* I2S2 IO mux M1 */
++	RK3568_ROUTE(GRF, 3,  2, 4, 0x0310, 14, 14, 0),	/* I2S3 IO mux M0 */
++	RK3568_ROUTE(GRF, 4, 18, 5, 0x0310, 14, 14, 1),	/* I2S3 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  4, 3, 0x0314,  1,  0, 0),	/* PDM IO mux M0 */
++	RK3568_ROUTE(GRF, 1,  6, 3, 0x0314,  1,  0, 0),	/* PDM IO mux M0 */
++	RK3568_ROUTE(GRF, 3, 30, 5, 0x0314,  1,  0, 1),	/* PDM IO mux M1 */
++	RK3568_ROUTE(GRF, 4,  0, 4, 0x0314,  1,  0, 1),	/* PDM IO mux M1 */
++	RK3568_ROUTE(GRF, 3, 20, 5, 0x0314,  1,  0, 2),	/* PDM IO mux M2 */
++	RK3568_ROUTE(GRF, 0,  5, 3, 0x0314,  3,  2, 0),	/* PCIE20 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 24, 4, 0x0314,  3,  2, 1),	/* PCIE20 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  8, 4, 0x0314,  3,  2, 2),	/* PCIE20 IO mux M2 */
++	RK3568_ROUTE(GRF, 0,  4, 3, 0x0314,  5,  4, 0),	/* PCIE30X1 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 26, 4, 0x0314,  5,  4, 1),	/* PCIE30X1 IO mux M1 */
++	RK3568_ROUTE(GRF, 1,  5, 4, 0x0314,  5,  4, 2),	/* PCIE30X1 IO mux M2 */
++	RK3568_ROUTE(GRF, 0,  6, 2, 0x0314,  7,  6, 0),	/* PCIE30X2 IO mux M0 */
++	RK3568_ROUTE(GRF, 2, 28, 4, 0x0314,  7,  6, 1),	/* PCIE30X2 IO mux M1 */
++	RK3568_ROUTE(GRF, 4, 18, 4, 0x0314,  7,  6, 2),	/* PCIE30X2 IO mux M2 */
++};
+ 
+ static struct rk_pinctrl_gpio rk3568_gpio_bank[] = {
+ 	RK_GPIO(0, "gpio0"),
+@@ -1241,15 +1356,19 @@
+ 	 */
+ 	SYSCON_MODIFY_4(syscon, reg, mask, function << bit | (mask << 16));
+ 
+-	/* RK3568 specific pin mux for various functionalities */
+-	if (ofw_bus_node_is_compatible(ofw_bus_get_node(sc->dev),
+-	    "rockchip,rk3568-pinctrl")) {
+-		if (bank == 3 && pin == 9 && function == 3)
+-			SYSCON_WRITE_4(sc->grf,
+-			    GRF_IOFUNC_SEL0, GMAC1_IOMUX_SEL_M0);
+-		if (bank == 4 && pin == 7 && function == 3)
+-			SYSCON_WRITE_4(sc->grf,
+-			    GRF_IOFUNC_SEL0, GMAC1_IOMUX_SEL_M1);
++	/* RK3568: select the pin group as the function's input route */
++	if (sc->conf == &rk3568_conf) {
++		for (i = 0; i < nitems(rk3568_routes); i++) {
++			const struct rk_pinctrl_route *r = &rk3568_routes[i];
++
++			if (r->bank != bank || r->pin != pin ||
++			    r->func != function)
++				continue;
++			syscon = r->pmu ? sc->pmu : sc->grf;
++			if (syscon != NULL)
++				SYSCON_WRITE_4(syscon, r->reg, r->val);
++			break;
++		}
+ 	}
+ }
+ 

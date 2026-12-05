@@ -18,7 +18,8 @@ and a ready image in [Releases](../../releases).
 | Port LEDs (link, activity) | work with patch 0008 |
 | USB | all three connectors work: both USB-A (patch 0009) and Type-C (patches 0009, 0010; USB 2.0 only, as the DT says `maximum-speed = "high-speed"`). Tested with flash drives and an RTL8153 Ethernet adapter. USB 3.0 speed on the USB3 port not tested yet. With nothing in the second USB-A port, OHCI logs a device that fails `set address` at boot (harmless, cause unknown) |
 | RTC | DS1338 on I2C1 is used for the system time (patch 0011, `ds13rtc_load="YES"` in loader.conf). It keeps time across reboots, but the test board has no battery fitted, so the time is lost with power off; time comes from NTP |
-| RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
+| RS485 (UART7, `/dev/cuau1`) | works both ways (patches 0012, 0013), tested against a USB FT232 RS485 adapter at 1200–115200 and 1500000 baud, 8 KB of random data without errors. The driver enable pin is switched by the kernel. 460800 and 921600 do not work: the UART clock is a fixed 24 MHz and FreeBSD does not retune it (8.5% error at 460800) |
+| other UARTs, I2C, GPIO, watchdog, thermal/cpufreq | not tested |
 
 Stock FreeBSD 15.1 does not see the eMMC at all. In `main` (the future 16.0) the
 clock part is fixed, but the DLL setup is still broken. See [Patches](#patches).
@@ -121,6 +122,8 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0009-rk_usb2phy-otg-port-host` | `rk_usb2phy` supported only the PHY `host-port`. The second USB-A port (EHCI/OHCI) is on the `otg-port` of the second PHY, so it saw no devices. Register `otg-port` too and take it out of suspend (host use only) | not upstream |
 | `0010-dwc3-xhci-honor-maximum-speed-high-speed` | honor `maximum-speed = "high-speed"` on dwc3: leave the USB 3 root port unpowered. Before, a USB 3 device in the Type-C port kept trying SuperSpeed and never fell back to USB 2.0 | not upstream |
 | `0011-rk8xx-respect-rtc0-alias` | do not use the RK809 PMIC RTC as the system clock when the DT alias `rtc0` points at another RTC (NAPI2: the DS1338), as Linux does. Needs `ds13rtc_load="YES"` in `/boot/loader.conf` (the image has it) | not upstream |
+| `0012-rk_pinctrl-rk3568-iomux-routes` | apply the RK3568 iomux routes (input group select in `GRF_IOFUNC_SELx`), table from Linux. Without it a function on a non-M0 pin group only has outputs: NAPI2 RS485 (UART7 M1) never received | not upstream |
+| `0013-uart_snps-rs485-driver-enable-gpio` | RS485: with `linux,rs485-enabled-at-boot-time` in the DT, the UART driver asserts the `rts-gpios` pin (transceiver driver enable) while sending and releases it once the last stop bit is out, as Linux does | not upstream |
 
 ## Testing Ethernet without a cable
 
