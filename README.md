@@ -16,7 +16,7 @@ and a ready image in [Releases](../../releases).
 | end0 / `eqos1` Gigabit Ethernet | works, 0 % loss; PHY loopback test passes. MAC from the SoC OTP via U-Boot (patch 0004) |
 | end1 / `eqos0` | works with a cable at 1 Gb/s (DHCP, 0 % loss); PHY loopback test passes |
 | Port LEDs (link, activity) | work with patch 0008 |
-| USB | both USB-A ports work with patch 0009 (USB 2.0 flash drives tested on both; USB 3.0 speed not tested yet). OTG connector not tested |
+| USB | all three connectors work: both USB-A (patch 0009) and Type-C (patches 0009, 0010; USB 2.0 only, as the DT says `maximum-speed = "high-speed"`). Tested with flash drives and an RTL8153 Ethernet adapter. USB 3.0 speed on the USB3 port not tested yet. With nothing in the second USB-A port, OHCI logs a device that fails `set address` at boot (harmless, cause unknown) |
 | RTC | not working (`efirtc0: cannot read EFI realtime clock`); time comes from NTP |
 | RS485, other UARTs, I2C, GPIO, LEDs, watchdog, thermal/cpufreq | not tested |
 
@@ -118,6 +118,7 @@ Against the 15.1-RELEASE sources, applied in order:
 | `0007-sdhci-rk3568-max-data-timeout` | the data timeout counter runs at 24 MHz (`timer` clock), but the capabilities register says 1 MHz, so the generic "1 s" timeout was really 44 ms. The eMMC is sometimes busy for 60–350 ms under sustained writes, which caused write errors and a UFS panic. Use the maximum timeout | not upstream |
 | `0008-eqos-phy-leds-from-dt` | write the RTL8211x LED register (page 0xd04, reg 0x10) from the DT property `realtek,led-data`, as the Armbian Linux driver does. Without it the port LEDs stay off | not upstream |
 | `0009-rk_usb2phy-otg-port-host` | `rk_usb2phy` supported only the PHY `host-port`. The second USB-A port (EHCI/OHCI) is on the `otg-port` of the second PHY, so it saw no devices. Register `otg-port` too and take it out of suspend (host use only) | not upstream |
+| `0010-dwc3-xhci-honor-maximum-speed-high-speed` | honor `maximum-speed = "high-speed"` on dwc3: leave the USB 3 root port unpowered. Before, a USB 3 device in the Type-C port kept trying SuperSpeed and never fell back to USB 2.0 | not upstream |
 
 ## Testing Ethernet without a cable
 

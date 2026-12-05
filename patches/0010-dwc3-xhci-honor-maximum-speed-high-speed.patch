@@ -1,0 +1,108 @@
+Subject: dwc3/xhci: honor maximum-speed = "high-speed" (keep USB 3 port off)
+
+On NAPI2 the OTG controller (usb@fcc00000, the Type-C connector) has
+maximum-speed = "high-speed" in the DT: the USB 3 lanes are not usable
+there. FreeBSD still powered its USB 3 root port, so a USB 3 device
+(tested: RTL8153 Ethernet adapter) kept trying SuperSpeed link training
+(port link state cycling SS.Inactive/Polling) and never fell back to
+USB 2.0. USB 2.0 flash drives worked.
+
+Add XHCI_QUIRK_USB2_ONLY: xhci remembers which root ports are USB 3.x
+(from the Supported Protocol capability) and leaves them unpowered when
+the quirk is set. dwc3 sets the quirk when maximum-speed is high-speed
+or lower. With it the adapter attaches at 480 Mb/s.
+---
+--- a/sys/dev/usb/controller/xhci.h
++++ b/sys/dev/usb/controller/xhci.h
+@@ -489,6 +489,8 @@
+ enum xhci_quirks {
+ 	XHCI_QUIRK_DISABLE_PORT_PED			= 0x00000001,
+ 	XHCI_QUIRK_DMA_32B				= 0x00000002,
++	/* Leave the USB 3.x root ports unpowered (DT maximum-speed). */
++	XHCI_QUIRK_USB2_ONLY				= 0x00000004,
+ };
+ 
+ struct xhci_softc {
+@@ -570,6 +572,9 @@
+ 
+ 	/* XHCI quirks. */
+ 	uint32_t		sc_quirks;
++
++	/* root HUB ports that are USB 3.x (Supported Protocol cap.) */
++	uint8_t			sc_usb3_ports[32];
+ };
+ 
+ #define	XHCI_CMD_LOCK(sc)	sx_xlock(&(sc)->sc_cmd_sx)
+--- a/sys/dev/usb/controller/xhci.c
++++ b/sys/dev/usb/controller/xhci.c
+@@ -706,9 +706,22 @@
+ 			case XHCI_ID_USB_LEGACY:
+ 				printf("LEGACY");
+ 				break;
+-			case XHCI_ID_PROTOCOLS:
++			case XHCI_ID_PROTOCOLS: {
++				uint32_t d2;
++				u_int p, off, cnt;
++
+ 				printf("PROTO");
++				/* Remember which ports speak USB 3.x. */
++				if ((eec >> 24) >= 3) {
++					d2 = XREAD4(sc, capa, eecp + 8);
++					off = d2 & 0xff;
++					cnt = (d2 >> 8) & 0xff;
++					for (p = off; p < off + cnt && p < 256;
++					    p++)
++						setbit(sc->sc_usb3_ports, p);
++				}
+ 				break;
++			}
+ 			case XHCI_ID_POWER_MGMT:
+ 				printf("POWER");
+ 				break;
+@@ -3684,6 +3697,15 @@
+ 			break;
+ 		case UHF_PORT_POWER:
+ 			DPRINTFN(3, "set port power %d\n", index);
++			if ((sc->sc_quirks & XHCI_QUIRK_USB2_ONLY) != 0 &&
++			    isset(sc->sc_usb3_ports, index)) {
++				/*
++				 * Keep the USB 3.x port off, so devices
++				 * connect through the USB 2.0 port.
++				 */
++				XWRITE4(sc, oper, port, v & ~XHCI_PS_PP);
++				break;
++			}
+ 			XWRITE4(sc, oper, port, v | XHCI_PS_PP);
+ 			break;
+ 		case UHF_PORT_TEST:
+--- a/sys/dev/usb/controller/dwc3/dwc3.c
++++ b/sys/dev/usb/controller/dwc3/dwc3.c
+@@ -359,6 +359,28 @@
+ 		xsc = &sc->sc;
+ 		xsc->sc_quirks |= XHCI_QUIRK_DISABLE_PORT_PED;
+ 	}
++
++	/*
++	 * maximum-speed = "high-speed" (or lower): the board has no usable
++	 * USB 3 lanes on this controller.  Keep the USB 3 port unpowered,
++	 * otherwise a USB 3 device keeps trying SuperSpeed link training
++	 * and never falls back to USB 2.0.
++	 */
++	{
++		char speed[16] = { 0 };
++
++		if (device_get_property(sc->dev, "maximum-speed", speed,
++		    sizeof(speed) - 1, DEVICE_PROP_BUFFER) > 0 &&
++		    (strcmp(speed, "high-speed") == 0 ||
++		    strcmp(speed, "full-speed") == 0 ||
++		    strcmp(speed, "low-speed") == 0)) {
++			xsc = &sc->sc;
++			xsc->sc_quirks |= XHCI_QUIRK_USB2_ONLY;
++			if (bootverbose)
++				device_printf(sc->dev,
++				    "maximum-speed %s: USB 3 port off\n", speed);
++		}
++	}
+ }
+ 
+ static int
