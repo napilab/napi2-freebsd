@@ -1,0 +1,205 @@
+Subject: rk_usb2phy: support the OTG port of the RK3568 USB2 PHY (host use)
+
+The driver registered only the "host-port" of each PHY. On RK3568 the
+EHCI/OHCI host (usb@fd800000) and the dwc3 OTG controller use the
+"otg-port" instead, so that port was never powered up: on NAPI2 the
+second USB-A connector saw no devices, and OHCI reported a device that
+failed "set address" at boot.
+
+Register "otg-port" too, enable its phy-supply and take it out of
+suspend (usbgrf 0x0000 bits 8:0 = 0, as phy_sus in the Linux
+phy-rockchip-inno-usb2 driver). Only host use is supported; OTG and
+peripheral mode are not.
+---
+--- a/sys/arm64/rockchip/rk_usb2phy.c
++++ b/sys/arm64/rockchip/rk_usb2phy.c
+@@ -59,6 +59,8 @@
+ 
+ struct rk_usb2phy_regs {
+ 	struct rk_usb2phy_reg	clk_ctl;
++	/* OTG port suspend control; enable_mask == 0: port not supported */
++	struct rk_usb2phy_reg	otg_sus;
+ };
+ 
+ struct rk_usb2phy_regs rk3399_regs = {
+@@ -76,6 +78,16 @@
+ 		.enable_mask = 0x100000,
+ 		/* bit 4 put pll in suspend */
+ 		.disable_mask = 0x100010,
++	},
++	/*
++	 * Bits 8:0 of usbgrf 0x0000, as phy_sus of the OTG port in the
++	 * Linux phy-rockchip-inno-usb2 driver: 0 = normal, 0x1d1 = suspend.
++	 * On RK3568 the OTG port of the second PHY feeds the EHCI/OHCI host.
++	 */
++	.otg_sus = {
++		.offset = 0x0000,
++		.enable_mask = 0x01ff0000,
++		.disable_mask = 0x01ff01d1,
+ 	}
+ };
+ 
+@@ -88,9 +100,10 @@
+ struct rk_usb2phy_softc {
+ 	device_t		dev;
+ 	struct syscon		*grf;
+-	regulator_t		phy_supply;
++	struct rk_usb2phy_regs	*regs;
++	regulator_t		phy_supply[2];	/* by RK_USBPHY_* */
+ 	clk_t			clk;
+-	int			mode;
++	int			mode[2];
+ };
+ 
+ /* Phy class and methods. */
+@@ -126,14 +139,14 @@
+ 	phy = phynode_get_id(phynode);
+ 	sc = device_get_softc(dev);
+ 
+-	if (phy != RK_USBPHY_HOST)
++	if (phy != RK_USBPHY_HOST && phy != RK_USBPHY_OTG)
+ 		return (ERANGE);
+ 
+-	if (sc->phy_supply) {
++	if (sc->phy_supply[phy]) {
+ 		if (enable)
+-			error = regulator_enable(sc->phy_supply);
++			error = regulator_enable(sc->phy_supply[phy]);
+ 		else
+-			error = regulator_disable(sc->phy_supply);
++			error = regulator_disable(sc->phy_supply[phy]);
+ 		if (error != 0) {
+ 			device_printf(dev, "Cannot %sable the regulator\n",
+ 			    enable ? "En" : "Dis");
+@@ -141,6 +154,14 @@
+ 		}
+ 	}
+ 
++	if (phy == RK_USBPHY_OTG) {
++		/* Take the port out of suspend (or put it back). */
++		SYSCON_WRITE_4(sc->grf, sc->regs->otg_sus.offset,
++		    enable ? sc->regs->otg_sus.enable_mask :
++		    sc->regs->otg_sus.disable_mask);
++		DELAY(2000);
++	}
++
+ 	return (0);
+ fail:
+ 	return (ENXIO);
+@@ -157,10 +178,10 @@
+ 	phy = phynode_get_id(phynode);
+ 	sc = device_get_softc(dev);
+ 
+-	if (phy != RK_USBPHY_HOST)
++	if (phy != RK_USBPHY_HOST && phy != RK_USBPHY_OTG)
+ 		return (ERANGE);
+ 
+-	*mode = sc->mode;
++	*mode = sc->mode[phy];
+ 
+ 	return (0);
+ }
+@@ -176,10 +197,10 @@
+ 	phy = phynode_get_id(phynode);
+ 	sc = device_get_softc(dev);
+ 
+-	if (phy != RK_USBPHY_HOST)
++	if (phy != RK_USBPHY_HOST && phy != RK_USBPHY_OTG)
+ 		return (ERANGE);
+ 
+-	sc->mode = mode;
++	sc->mode[phy] = mode;
+ 
+ 	return (0);
+ }
+@@ -339,12 +360,44 @@
+ }
+ 
+ static int
+-rk_usb2phy_attach(device_t dev)
++rk_usb2phy_add_port(struct rk_usb2phy_softc *sc, phandle_t node,
++    const char *name, int id)
+ {
+-	struct rk_usb2phy_softc *sc;
+ 	struct phynode_init_def phy_init;
+ 	struct phynode *phynode;
+-	phandle_t node, host;
++	phandle_t port;
++
++	port = ofw_bus_find_child(node, name);
++	if (port == 0)
++		return (ENOENT);
++	if (!ofw_bus_node_status_okay(port))
++		return (ENXIO);
++
++	regulator_get_by_ofw_property(sc->dev, port, "phy-supply",
++	    &sc->phy_supply[id]);
++	phy_init.id = id;
++	phy_init.ofw_node = port;
++	phynode = phynode_create(sc->dev, &rk_usb2phy_phynode_class,
++	    &phy_init);
++	if (phynode == NULL) {
++		device_printf(sc->dev, "failed to create %s\n", name);
++		return (ENXIO);
++	}
++	if (phynode_register(phynode) == NULL) {
++		device_printf(sc->dev, "failed to register %s\n", name);
++		return (ENXIO);
++	}
++	OF_device_register_xref(OF_xref_from_node(port), sc->dev);
++	if (bootverbose)
++		device_printf(sc->dev, "%s registered\n", name);
++	return (0);
++}
++
++static int
++rk_usb2phy_attach(device_t dev)
++{
++	struct rk_usb2phy_softc *sc;
++	phandle_t node;
+ 	int err;
+ 
+ 	sc = device_get_softc(dev);
+@@ -380,33 +433,16 @@
+ 	if (err != 0)
+ 		return (err);
+ 
+-	/* Only host is supported right now */
+-
+-	host = ofw_bus_find_child(node, "host-port");
+-	if (host == 0) {
+-		device_printf(dev, "Cannot find host-port child node\n");
+-		return (ENXIO);
+-	}
+-
+-	if (!ofw_bus_node_status_okay(host)) {
+-		device_printf(dev, "host-port isn't okay\n");
+-		return (0);
+-	}
+-
+-	regulator_get_by_ofw_property(dev, host, "phy-supply", &sc->phy_supply);
+-	phy_init.id = RK_USBPHY_HOST;
+-	phy_init.ofw_node = host;
+-	phynode = phynode_create(dev, &rk_usb2phy_phynode_class, &phy_init);
+-	if (phynode == NULL) {
+-		device_printf(dev, "failed to create host USB2PHY\n");
+-		return (ENXIO);
+-	}
+-	if (phynode_register(phynode) == NULL) {
+-		device_printf(dev, "failed to register host USB2PHY\n");
+-		return (ENXIO);
+-	}
++	sc->regs = (struct rk_usb2phy_regs *)
++	    ofw_bus_search_compatible(dev, compat_data)->ocd_data;
+ 
+-	OF_device_register_xref(OF_xref_from_node(host), dev);
++	/*
++	 * The host port, and the OTG port where the SoC supports it.  The
++	 * OTG port is only set up for host use (no OTG/peripheral mode).
++	 */
++	rk_usb2phy_add_port(sc, node, "host-port", RK_USBPHY_HOST);
++	if (sc->regs->otg_sus.enable_mask != 0)
++		rk_usb2phy_add_port(sc, node, "otg-port", RK_USBPHY_OTG);
+ 
+ 	return (0);
+ }
